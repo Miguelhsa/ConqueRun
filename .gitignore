@@ -57,3 +57,6 @@ google-play-service-account.json
 
 # Material de marketing (el repo es público)
 marketing/
+
+# Notas internas (el repo es público)
+privado/
