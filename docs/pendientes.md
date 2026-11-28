@@ -28,7 +28,7 @@ Documento de traspaso: lo que queda, por orden de lo que haría primero.
 - [ ] **Embudo en Analytics** (condición para pagar anuncios).
 
 ### 3. Cosas de Miguel
-- [ ] Mandar la iOS 1.1.4 a revisión (novedades: "Ahora puedes conectar tu cuenta de Strava con el botón oficial. Mejoras de estabilidad.").
+- [x] iOS 1.1.4 enviada a revisión el 28 nov. Antes: Mandar la iOS 1.1.4 a revisión (novedades: "Ahora puedes conectar tu cuenta de Strava con el botón oficial. Mejoras de estabilidad.").
 - [ ] Datos de contacto DSA en Apple → Lope de Haro 23 + conquerunapp@gmail.com.
 - [ ] Tarjeta para renovar Apple Developer.
 - [ ] Quitar China continental (antes del 31 ene 2027).

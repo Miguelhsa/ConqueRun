@@ -16,7 +16,7 @@ Stack: React Native + Expo SDK 54 · Firebase Auth + Firestore + Cloud Functions
 
 | Plataforma | Estado |
 |---|---|
-| iOS | ✅ Live en App Store (1.1.3). 1.1.4 (build 43) en TestFlight, pendiente de mandar a revisión |
+| iOS | ✅ Live en App Store (1.1.3). 1.1.4 (build 43) enviada a revisión el 28 nov |
 | Android | ✅ Alpha: 1.1.3 aprobada, 1.1.4 (versionCode 31) subida el 25 nov. Acceso a producción aprobado el 26 nov. **1.1.4 enviada a producción el 28 nov** (100 %, 178 países), en revisión; se publica sola al aprobarse |
 | Strava | ✅ Activo desde la 1.1.0, funcionando con pocos usuarios. Sigue en Standard Tier (límite 10 atletas): vigilarlo |
 | App Check | ⏳ `REQUIRE_APP_CHECK=false` — apps registradas, esperando >90% verificado en Firebase Console |
@@ -43,7 +43,7 @@ Stack: React Native + Expo SDK 54 · Firebase Auth + Firestore + Cloud Functions
 ### Inmediatos
 1. **Merge `fix/bugs-performance` → `main`** — esperar verificación de carrera en dispositivo real
 2. **Android producción** — 1.1.4 (31) enviada a revisión el 28 nov. Al publicarse: formulario de Strava Extended Access (urgente) y bio de Instagram con Android
-3. **Build 1.1.4** — lanzada el 25 nov (branding oficial de Strava). Android en Alpha; iOS falta mandarla a revisión
+3. **Build 1.1.4** — lanzada el 25 nov (branding oficial de Strava). En revisión en las dos tiendas desde el 28 nov
 
 ### Cuando las condiciones lo permitan
 4. **App Check enforce** — cambiar `functions/.env.conquerrun-8d30e` a `REQUIRE_APP_CHECK=true` y `firebase deploy --only functions` cuando Firebase Console muestre >90% verificado
