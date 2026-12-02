@@ -18,7 +18,9 @@ Documento de traspaso: lo que queda, por orden de lo que haría primero.
 - [x] **Google aprobó el acceso a producción el 26 nov.**
 - [x] **Versión de producción 1.1.4 enviada a revisión el 28 nov** (100 %, 178 países; se publica sola al aprobarse). Antes: **Terminar la versión de producción en Play Console** (borrador empezado el 26 nov con la 1.1.4 (31) añadida): pegar las notas de la versión entre `<es-ES>` y `</es-ES>`, Siguiente, revisar países (los 178 de Alpha) y despliegue al 100 %, enviar a revisión. Notas: "Primera versión pública de ConqueRun: conquista los barrios de tu ciudad corriendo, compite en el ranking y forma grupos con tus amigos. Ahora también puedes importar tus carreras de Strava."
 - [x] iOS 1.1.4 enviada a revisión el 28 nov.
-- [ ] ¿Aprobadas la 1.1.4 en Google Play (producción) y en App Store? Comprobar la página pública de Google Play.
+- [x] iOS 1.1.4 aprobada el 29 nov (comprobar en App Store Connect que está publicada).
+- [ ] **Google Play detectó `READ_MEDIA_IMAGES` en la 1.1.4 (31)** (2 dic). Arreglado en `79114f9`: selector de fotos del sistema sin permisos. Build 1.1.4 (versionCode 32) lanzada el 2 dic con subida a Alpha. En Play Console → Producción: sustituir la 31 por la 32 y reenviar a revisión. Probar en el móvil la foto de perfil y la de grupo.
+- [ ] ¿Aprobada la 1.1.4 en Google Play (producción)? Comprobar la página pública de Google Play.
 - [ ] Cuando esté publicada en Google Play: añadir Android a la bio de Instagram.
 - [ ] **Strava, primero:** revisar juntos y mandar desde conquerunapp@gmail.com el correo de consulta a developers@strava.com. Todo está en `privado/strava-extended-access.md` (fuera de git): formulario, respuestas en inglés, capturas, borrador del correo y los problemas con la política de Strava (conquistas públicas de carreras importadas, datos guardados más de 7 días, no se borra lo importado al desconectar). El formulario de Extended Access va después, según lo que conteste Strava. Suscripción de Strava de Miguel activa; 4 de 10 atletas conectados (28 nov).
 - [ ] ¿Ha mandado Miguel la iOS 1.1.4 a revisión? ¿Aprobada? ¿Y la Android 1.1.4 en Alpha?
