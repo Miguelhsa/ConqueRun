@@ -18,7 +18,7 @@ Stack: React Native + Expo SDK 54 · Firebase Auth + Firestore + Cloud Functions
 |---|---|
 | iOS | ✅ Live en App Store (1.1.3). 1.1.4 (build 43) enviada a revisión el 28 nov |
 | Android | ✅ Alpha: 1.1.3 aprobada, 1.1.4 (versionCode 31) subida el 25 nov. Acceso a producción aprobado el 26 nov. **1.1.4 enviada a producción el 28 nov** (100 %, 178 países), en revisión; se publica sola al aprobarse |
-| Strava | ✅ Activo, Standard Tier: 4 de 10 atletas (28 nov). La API Policy de jun 2026 choca con el uso de lo importado: consulta a Strava pendiente; ver `privado/strava-extended-access.md` (fuera de git) |
+| Strava | ✅ Activo, Standard Tier (4-6 de 10 atletas). Desde el 2 dic cumple la API Policy: lo importado es privado, no conquista y se borra a los 7 días; webhook `stravaWebhook` activo. Falta el formulario de Extended Access tras publicar la 1.1.5; ver `privado/strava-extended-access.md` (fuera de git) |
 | App Check | ⏳ `REQUIRE_APP_CHECK=false` — apps registradas, esperando >90% verificado en Firebase Console |
 | Cumplimiento | 🟨 Auditoría RGPD/LSSI/DSA del 11 nov: código en git y desplegado, documentos legales publicados, datos públicos limpiados (15 nov). Quedan puntos abiertos |
 
