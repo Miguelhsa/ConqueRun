@@ -723,6 +723,9 @@ exports.eliminarCuenta = onCall(async (request) => {
     ops.push({ type: 'delete', ref: db.collection('nicknames').doc(nicknameActual.toLowerCase()) });
   }
 
+  const stravaPrivado = privadoSnap.docs.find(d => d.id === 'strava');
+  if (stravaPrivado) await revocarTokenStrava(stravaPrivado.data()?.accessToken);
+
   await commitEnChunks(ops);
 
   const bucket = getStorage().bucket();
@@ -1008,7 +1011,8 @@ function calcularSegmentosDesdePerfilYRitmoSv(perfil = {}, ritmo30d = null) {
 }
 
 function calcularRitmo30dDesdeCarrerasSv(carreras = []) {
-  const totales = carreras.reduce((acc, carrera) => {
+  // Las carreras importadas de Strava no cuentan para nada publico (ritmo de liga incluido).
+  const totales = carreras.filter(c => c?.source !== 'strava').reduce((acc, carrera) => {
     const distancia = carrera.distancia ?? carrera.totalMetros ?? 0;
     const duracion = carrera.duracion ?? 0;
     if (distancia <= 0 || duracion <= 0) return acc;
@@ -1248,8 +1252,55 @@ async function obtenerTerritoriosSegmentadosSv(ciudadId, segmentoCompetitivo) {
   return segmentados;
 }
 
+// Politica de la API de Strava 6.2: los datos de Strava se guardan como maximo 7 dias.
+const STRAVA_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
+// Strava pasa a https://www.api-v3.strava.com (disponible desde el 4 ene 2027,
+// obligatorio el 1 jun 2027). Cambiar solo esta constante.
+const STRAVA_API_BASE = 'https://www.strava.com/api/v3';
+
+// Los IDs de Strava pasan a 64 bits: usar id_str cuando venga, para no perder precision.
+function stravaIdActividad(activity) {
+  return String(activity?.id_str ?? activity?.id ?? '');
+}
+
+async function revocarTokenStrava(accessToken) {
+  if (!accessToken) return;
+  const res = await fetch('https://www.strava.com/oauth/revoke', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }).catch(() => null);
+  if (!res?.ok) {
+    console.warn('[Strava] revoke fallo, status:', res?.status ?? 'error de red');
+  }
+}
+
+// Borra todo lo que guardamos de Strava para un usuario: token y carreras importadas.
+// Politica 7.4: al revocar o a peticion del usuario, borrar todos los datos de Strava.
+async function borrarDatosStravaUsuario(db, uid, { revocar = true } = {}) {
+  const { FieldValue } = require('firebase-admin/firestore');
+  const stravaRef = db.collection('usuarios').doc(uid).collection('privado').doc('strava');
+  const [stravaSnap, carrerasSnap] = await Promise.all([
+    stravaRef.get(),
+    db.collection('carreras').where('uid', '==', uid).get(),
+  ]);
+  if (revocar && stravaSnap.exists) {
+    await revocarTokenStrava(stravaSnap.data()?.accessToken);
+  }
+  const ops = carrerasSnap.docs
+    .filter(d => d.data().source === 'strava')
+    .map(d => ({ type: 'delete', ref: d.ref }));
+  ops.push({ type: 'delete', ref: stravaRef });
+  await commitEnChunks(ops);
+  await db.collection('usuarios').doc(uid).set({
+    stravaConectado: FieldValue.delete(),
+    stravaAthleteId: FieldValue.delete(),
+    stravaConectadoEn: FieldValue.delete(),
+  }, { merge: true });
+  return ops.length - 1;
+}
+
 async function stravaFetch(path, accessToken, options = {}) {
-  const res = await fetch(`https://www.strava.com/api/v3${path}`, {
+  const res = await fetch(`${STRAVA_API_BASE}${path}`, {
     ...options,
     headers: {
       authorization: `Bearer ${accessToken}`,
@@ -2635,428 +2686,117 @@ exports.importarConquistasStrava = onCall({ secrets: [STRAVA_CLIENT_SECRET] }, a
   try {
   const { accessToken, primeraConexion } = await obtenerTokenStrava(uid, code);
   const ultimaImportacionMs = stravaData.ultimaImportacionEn?.toMillis?.() ?? null;
-  const afterMs = ultimaImportacionMs ?? (ahoraImportacionMs - 30 * 24 * 60 * 60 * 1000);
+  const afterMs = Math.max(ultimaImportacionMs ?? 0, ahoraImportacionMs - STRAVA_CACHE_MS);
   const after = Math.floor(afterMs / 1000);
   const activities = await stravaFetch(`/athlete/activities?per_page=30&after=${after}`, accessToken);
+  if (!Array.isArray(activities)) {
+    throw new HttpsError('internal', 'Respuesta inesperada de Strava.');
+  }
   const candidatas = activities
     .filter(activity => ['Run', 'TrailRun'].includes(activity.sport_type ?? activity.type))
     .slice(0, primeraConexion ? 10 : 30)
     .reverse();
 
+  // Politica de la API de Strava (1 jun 2026): lo importado solo lo ve su dueño
+  // (2.3, 6.1), se guarda como maximo 7 dias (6.2) y no cuenta para nada publico:
+  // ni conquistas, ni ranking, ni logros, ni ritmo de liga. Ver
+  // privado/strava-extended-access.md.
   const desde30d = Timestamp.fromMillis(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const carreras30dSnap = await db.collection('carreras')
     .where('uid', '==', uid)
     .where('fecha', '>=', desde30d)
     .get();
-  const carreras30dBase = carreras30dSnap.docs.map(d => d.data());
+  const carrerasNativas30d = carreras30dSnap.docs
+    .map(d => d.data())
+    .filter(c => c.source !== 'strava');
   const resultados = [];
-  let ultimasCarrerasBase = perfil.ultimasCarreras ?? [];
-  let barriosActualesBase = perfil.barriosConquistadosTotal ?? 0;
-  let historicoBarriosInicializado = perfil.barriosConquistadosHistorico != null;
-  let historicoBarriosBase = Math.max(
-    perfil.barriosConquistadosHistorico ?? 0,
-    barriosActualesBase
-  );
   let importadas = 0;
-  let conquistadasTotal = 0;
-  let rachaBase = perfil.racha ?? 0;
-  const logrosBaseSet = new Set(perfil.logros ?? []);
-  let totalMetrosAcumulado = perfil.distanciaTotal ?? 0;
-
-  const completarSecundariasStrava = async ({
-    carreraId,
-    carreraRef,
-    territorioCarreraConMarcas,
-    segmentos,
-    ciudadId,
-    ciudadNombre,
-    paisCodigo,
-    nickname,
-  }) => {
-    const segComp = segmentos.segmentoCompetitivo ?? null;
-    const territorioNormalizado = (Array.isArray(territorioCarreraConMarcas) ? territorioCarreraConMarcas : [])
-      .map(barrio => ({
-        ...barrio,
-        ciudadId: barrio.ciudadId ?? ciudadId ?? null,
-      }));
-
-    const marcaRefsConBarrio = territorioNormalizado
-      .filter(barrio => barrio.barrioId && segComp)
-      .map(barrio => ({
-        barrio,
-        ref: usuarioRef.collection('marcasTerritoriales').doc(`${barrio.barrioId}_${segComp}`),
-      }));
-    const segmentoRefsConBarrio = territorioNormalizado
-      .filter(barrio =>
-        barrio.coleccion &&
-        barrio.barrioId &&
-        segComp &&
-        barrio.puntosAcumuladosUsuario > (barrio.duenoPuntos ?? 0)
-      )
-      .map(barrio => ({
-        barrio,
-        ref: db.collection(barrio.coleccion).doc(barrio.barrioId).collection('segmentos').doc(segComp),
-      }));
-    const [marcaSnaps, segmentoSnaps] = await Promise.all([
-      Promise.all(marcaRefsConBarrio.map(({ ref }) => ref.get())),
-      Promise.all(segmentoRefsConBarrio.map(({ ref }) => ref.get())),
-    ]);
-    const secondaryOps = [];
-
-    for (let i = 0; i < marcaRefsConBarrio.length; i++) {
-      const { barrio, ref } = marcaRefsConBarrio[i];
-      if ((marcaSnaps[i].data()?.carrerasAplicadas ?? []).includes(carreraId)) continue;
-      const incr = (barrio.puntos ?? 0) + (barrio.puntosBonusLogros ?? 0);
-      if (incr <= 0) continue;
-      secondaryOps.push({
-        ref,
-        data: {
-          territorioId: barrio.barrioId,
-          puntos: FieldValue.increment(incr),
-          carreras: FieldValue.increment(1),
-          coleccion: barrio.coleccion,
-          ciudadId,
-          segmentoCompetitivo: segComp,
-          carrerasAplicadas: FieldValue.arrayUnion(carreraId),
-          actualizadoEn: FieldValue.serverTimestamp(),
-        },
-        options: { merge: true },
-      });
-    }
-
-    for (let i = 0; i < segmentoRefsConBarrio.length; i++) {
-      const { barrio, ref } = segmentoRefsConBarrio[i];
-      const segmentoActual = segmentoSnaps[i].data() ?? {};
-      if ((segmentoActual.duenoPuntos ?? 0) >= barrio.puntosAcumuladosUsuario) continue;
-      secondaryOps.push({
-        ref,
-        data: {
-          territorioId: barrio.barrioId,
-          ciudadId,
-          ciudadNombre,
-          paisCodigo,
-          segmentoRitmo: segmentos.segmentoRitmo,
-          segmentoGenero: segmentos.segmentoGenero,
-          segmentoEdad: segmentos.segmentoEdad,
-          segmentoCompetitivo: segComp,
-          segmentoEtiqueta: segmentos.segmentoEtiqueta,
-          dueno: uid,
-          duenoNombre: nickname,
-          duenoPuntos: barrio.puntosAcumuladosUsuario,
-          conquistadoEn: FieldValue.serverTimestamp(),
-        },
-        options: { merge: true },
-      });
-    }
-
-    if (secondaryOps.length > 0) await commitEnChunks(secondaryOps);
-    await actualizarTop10Territorios(db, territorioNormalizado, usuarioRef, segmentos, uid, FieldValue);
-    await carreraRef.update({
-      secondaryStatus: 'complete',
-      actualizadoEn: FieldValue.serverTimestamp(),
-    });
-  };
+  const expiraEn = Timestamp.fromMillis(Date.now() + STRAVA_CACHE_MS);
 
   for (const activity of candidatas) {
-    const carreraId = `${uid}_strava_${activity.id}`;
+    const activityId = stravaIdActividad(activity);
+    const carreraId = `${uid}_strava_${activityId}`;
     const carreraRef = db.collection('carreras').doc(carreraId);
     const existente = await carreraRef.get();
     if (existente.exists) {
-      const existenteData = existente.data() ?? {};
-      if (existenteData.secondaryStatus === 'pending') {
-        const segmentosExistente = {
-          ritmo30d: existenteData.ritmo30d ?? null,
-          segmentoRitmo: existenteData.segmentoRitmo ?? null,
-          segmentoGenero: existenteData.segmentoGenero ?? null,
-          segmentoEdad: existenteData.segmentoEdad ?? null,
-          segmentoCompetitivo: existenteData.segmentoCompetitivo ?? null,
-          segmentoEtiqueta: existenteData.segmentoEtiqueta ?? null,
-        };
-        const territorioExistente = Array.isArray(existenteData.territorioCarrera)
-          ? existenteData.territorioCarrera
-          : [];
-        if (segmentosExistente.segmentoCompetitivo && territorioExistente.length > 0) {
-          await completarSecundariasStrava({
-            carreraId,
-            carreraRef,
-            territorioCarreraConMarcas: territorioExistente,
-            segmentos: segmentosExistente,
-            ciudadId: existenteData.ciudadId ?? ciudadId,
-            ciudadNombre: existenteData.ciudadNombre ?? ciudadNombre,
-            paisCodigo: existenteData.paisCodigo ?? paisCodigo,
-            nickname: perfil.nickname ?? 'Corredor anónimo',
-          });
-        } else {
-          await carreraRef.update({
-            secondaryStatus: 'complete',
-            actualizadoEn: FieldValue.serverTimestamp(),
-          });
-        }
-        resultados.push({ id: activity.id, nombre: activity.name, estado: 'reparada', motivo: 'secondary_pending' });
-      } else {
-        resultados.push({ id: activity.id, nombre: activity.name, estado: 'ignorada', motivo: 'duplicada' });
-      }
+      resultados.push({ id: activityId, nombre: activity.name, estado: 'ignorada', motivo: 'duplicada' });
       continue;
     }
 
     const motivoBase = motivoIgnorarActividad(activity);
     if (motivoBase) {
-      resultados.push({ id: activity.id, nombre: activity.name, estado: 'ignorada', motivo: motivoBase });
+      resultados.push({ id: activityId, nombre: activity.name, estado: 'ignorada', motivo: motivoBase });
       continue;
     }
 
-    // Evitar doble conteo si el usuario grabó la misma carrera en ConqueRun y Strava a la vez.
-    // Compara ventana temporal con carreras nativas ya cargadas (sin lecturas extra a Firestore).
+    // Evitar duplicar en el historial una carrera grabada a la vez en ConqueRun y Strava.
     const stravaInicioMs = new Date(activity.start_date).getTime();
     const stravaFinMs = stravaInicioMs + (activity.elapsed_time ?? activity.moving_time ?? 0) * 1000;
-    const TOLERANCIA_MS = 5 * 60 * 1000; // 5 minutos de margen para relojes desincronizados
-    const carreraParalela = carreras30dBase.find(c => {
-      if (c.source === 'strava') return false;
+    const TOLERANCIA_MS = 5 * 60 * 1000;
+    const carreraParalela = carrerasNativas30d.find(c => {
       const cInicioMs = c.fecha?.toMillis?.() ?? (typeof c.fecha === 'number' ? c.fecha : 0);
       const cFinMs = cInicioMs + (c.duracion ?? 0) * 1000;
       return cInicioMs < stravaFinMs + TOLERANCIA_MS && cFinMs > stravaInicioMs - TOLERANCIA_MS;
     });
     if (carreraParalela) {
-      resultados.push({ id: activity.id, nombre: activity.name, estado: 'ignorada', motivo: 'grabada_en_conquerun' });
+      resultados.push({ id: activityId, nombre: activity.name, estado: 'ignorada', motivo: 'grabada_en_conquerun' });
       continue;
     }
 
     const streams = await stravaFetch(
-      `/activities/${activity.id}/streams?keys=latlng,time,distance,moving&key_by_type=true`,
+      `/activities/${activityId}/streams?keys=latlng,time&key_by_type=true`,
       accessToken
     );
     const latlng = streams?.latlng?.data ?? [];
-    if (!Array.isArray(latlng) || latlng.length < 2) {
-      resultados.push({ id: activity.id, nombre: activity.name, estado: 'ignorada', motivo: 'sin_latlng' });
-      continue;
-    }
-
-    const startMs = new Date(activity.start_date).getTime();
     const tiempos = streams?.time?.data ?? [];
-    const ruta = latlng.map(([latitude, longitude], index) => ({
+    const ruta = Array.isArray(latlng) ? latlng.map(([latitude, longitude], index) => ({
       latitude,
       longitude,
-      timestamp: startMs + ((tiempos[index] ?? 0) * 1000),
+      timestamp: stravaInicioMs + ((tiempos[index] ?? 0) * 1000),
       segmentStart: index === 0,
-    }));
-    const distanciaRaw = activity.distance ?? streams?.distance?.data?.at(-1) ?? calcularDistanciaRuta(ruta);
-    const distancia = Number.isFinite(distanciaRaw) ? Math.round(distanciaRaw) : 0;
+    })) : [];
+
+    const distancia = Math.round(activity.distance ?? 0);
     const duracion = Math.round(activity.moving_time ?? activity.elapsed_time ?? 0);
     const ritmoMedio = distancia > 0 ? Math.round(duracion / (distancia / 1000)) : 0;
-    const puntos = calcularPuntosSv(distancia, ritmoMedio);
-    const ritmo30d = calcularRitmo30dDesdeCarrerasSv([
-      ...carreras30dBase,
-      ...resultados.filter(r => r.carreraResumen).map(r => r.carreraResumen),
-      { distancia, duracion },
-    ]);
-    const segmentos = calcularSegmentosDesdePerfilYRitmoSv(perfil, ritmo30d);
-    const territorios = await obtenerTerritoriosSegmentadosSv(ciudadId, segmentos.segmentoCompetitivo);
-    const territorioCarrera = calcularResumenTerritorialSv(ruta, territorios, puntos, distancia);
-    if (territorioCarrera.length === 0) {
-      resultados.push({ id: activity.id, nombre: activity.name, estado: 'ignorada', motivo: 'sin_territorio' });
-      continue;
-    }
 
-    const marcasPrevias = await Promise.all(territorioCarrera.map(async (barrio) => {
-      const marcaSnap = await db.collection('usuarios').doc(uid).collection('marcasTerritoriales')
-        .doc(`${barrio.barrioId}_${segmentos.segmentoCompetitivo}`)
-        .get();
-      return marcaSnap.exists ? (marcaSnap.data().puntos ?? 0) : 0;
-    }));
-    const territorioCarreraConMarcas = territorioCarrera.map((barrio, index) => {
-      const puntosPreviosUsuario = marcasPrevias[index] ?? 0;
-      const puntosAcumuladosUsuario = puntosPreviosUsuario + barrio.puntos;
-      return {
-        ...barrio,
-        puntosPreviosUsuario,
-        puntosAcumuladosUsuario,
-      };
-    });
-    const conquistados = territorioCarreraConMarcas.filter(
-      b => b.dueno !== uid && b.puntosAcumuladosUsuario > (b.duenoPuntos ?? 0)
-    );
-    const nuevosTerritorios = conquistados;
-    const conquistasCarrera = resumenTerritoriosConquistados(nuevosTerritorios);
-    const fechaCarrera = Timestamp.fromDate(new Date(activity.start_date));
-    const carreraResumen = {
-      id: carreraId,
-      fecha: new Date(activity.start_date).getTime(),
-      distancia,
-      duracion,
-      ritmoMedio,
-      puntos,
-      puntosPersonales: puntos,
-      source: 'strava',
-      externalProvider: 'strava',
-      externalActivityId: String(activity.id),
-      verificationStatus: 'strava_verified',
-      stravaActivityUrl: `https://www.strava.com/activities/${activity.id}`,
-    };
-    const ultimasCarreras = [carreraResumen, ...ultimasCarrerasBase]
-      .sort((a, b) => (b.fecha ?? 0) - (a.fecha ?? 0))
-      .slice(0, 3);
-
-    const nuevoTotalBarriosStrava = barriosActualesBase + nuevosTerritorios.length;
-    const nuevoMaxStrava = Math.max(nuevoTotalBarriosStrava, perfil.maxBarriosSimultaneos ?? 0);
-    const nuevoHistoricoBarriosStrava = historicoBarriosBase + nuevosTerritorios.length;
-    const actualizacionHistoricoBarriosStrava = historicoBarriosInicializado
-      ? FieldValue.increment(nuevosTerritorios.length)
-      : nuevoHistoricoBarriosStrava;
-
-    totalMetrosAcumulado += distancia;
-    const fechaCarreraMs = new Date(activity.start_date).getTime();
-    const nuevaRachaStrava = calcularRachaIncrementalSv(ultimasCarrerasBase, rachaBase, fechaCarreraMs);
-    const desbloqueadosStrava = calcularLogrosDesbloqueadosSv(totalMetrosAcumulado, nuevoHistoricoBarriosStrava, nuevaRachaStrava);
-    const nuevosLogrosStrava = desbloqueadosStrava.filter(l => !logrosBaseSet.has(l.id));
-    const bonusLogrosStrava = nuevosLogrosStrava.reduce((sum, l) => sum + (l.bonus ?? 0), 0);
-
-    const carreraPayload = {
+    await carreraRef.create({
       uid,
-      ruta: simplificarRutaSv(ruta),
+      ruta: ruta.length >= 2 ? simplificarRutaSv(ruta) : [],
       distancia,
       duracion,
       ritmoMedio,
-      puntos,
-      puntosPersonales: puntos,
-      bonusLogros: bonusLogrosStrava,
-      puntosTotales: puntos + bonusLogrosStrava,
-      nuevosLogros: nuevosLogrosStrava.map(l => l.id),
-      barriosConquistados: nuevosTerritorios.length,
-      conquistasCarrera,
+      puntos: 0,
+      puntosPersonales: 0,
+      bonusLogros: 0,
+      puntosTotales: 0,
+      nuevosLogros: [],
+      barriosConquistados: 0,
+      conquistasCarrera: [],
       aportacionesGrupo: [],
-      grupoActivoId: null,
-      grupoActivoNombre: null,
       gruposAportados: [],
-      territorioCarrera: territorioCarreraConMarcas,
+      territorioCarrera: [],
       ciudadId,
       ciudadNombre,
       paisCodigo,
-      ...segmentos,
-      fecha: fechaCarrera,
+      fecha: Timestamp.fromMillis(stravaInicioMs),
       source: 'strava',
       externalProvider: 'strava',
-      externalActivityId: String(activity.id),
+      externalActivityId: activityId,
       verificationStatus: 'strava_verified',
+      soloPrivada: true,
       importedAt: FieldValue.serverTimestamp(),
-      stravaActivityUrl: `https://www.strava.com/activities/${activity.id}`,
+      expiraEn,
+      stravaActivityUrl: `https://www.strava.com/activities/${activityId}`,
       stravaSportType: activity.sport_type ?? activity.type ?? null,
       stravaRawVisibility: activity.visibility ?? null,
-      secondaryStatus: 'pending',
-    };
-
-    const usuarioUpdate = {
-      puntosTotales: FieldValue.increment(puntos + bonusLogrosStrava),
-      distanciaTotal: FieldValue.increment(distancia),
-      duracionTotal: FieldValue.increment(duracion),
-      carrerasTotal: FieldValue.increment(1),
-      racha: nuevaRachaStrava,
-      ...(nuevosTerritorios.length > 0 && { barriosConquistadosTotal: FieldValue.increment(nuevosTerritorios.length) }),
-      ...((!historicoBarriosInicializado || nuevosTerritorios.length > 0) && {
-        barriosConquistadosHistorico: actualizacionHistoricoBarriosStrava,
-      }),
-      ...(nuevoMaxStrava > (perfil.maxBarriosSimultaneos ?? 0) && { maxBarriosSimultaneos: nuevoMaxStrava }),
-      ...(nuevosLogrosStrava.length > 0 && { logros: FieldValue.arrayUnion(...nuevosLogrosStrava.map(l => l.id)) }),
-      ciudadActualId: ciudadId,
-      ciudadActualNombre: ciudadNombre,
-      paisCodigo,
-      ...segmentos,
-      ultimasCarreras,
-      actualizadoEn: FieldValue.serverTimestamp(),
-    };
-
-    const rankingUpdate = {
-      ciudadId,
-      uid,
-      puntos: FieldValue.increment(puntos + bonusLogrosStrava),
-      carreras: FieldValue.increment(1),
-      totalMetros: FieldValue.increment(distancia),
-      stravaVerificadas: FieldValue.increment(1),
-      nickname: perfil.nickname ?? 'Corredor anónimo',
-      fotoPerfil: perfil.fotoPerfil ?? null,
-      fotoPerfilEstado: perfil.fotoPerfilEstado ?? null,
-      pais: perfil.pais ?? null,
-      ritmo30d: segmentos.ritmo30d,
-      segmentoRitmo: segmentos.segmentoRitmo,
-      segmentoCompetitivo: segmentos.segmentoCompetitivo,
-      topLogros: (perfil.logros ?? []).slice(0, 3),
-      // Ver nota en perfilPublico: coleccion publica, sin genero ni tramo de edad.
-      genero: FieldValue.delete(),
-      grupoEdad: FieldValue.delete(),
-      segmentoGenero: FieldValue.delete(),
-      segmentoEdad: FieldValue.delete(),
-      segmentoEtiqueta: FieldValue.delete(),
-      barrios: FieldValue.increment(nuevosTerritorios.length),
-      actualizadoEn: FieldValue.serverTimestamp(),
-    };
-
-    let yaRegistradaEnTransaccion = false;
-    await db.runTransaction(async (tx) => {
-      const carreraTxSnap = await tx.get(carreraRef);
-      if (carreraTxSnap.exists) {
-        yaRegistradaEnTransaccion = true;
-        return;
-      }
-      tx.set(carreraRef, carreraPayload);
-      tx.set(usuarioRef, usuarioUpdate, { merge: true });
-      tx.set(db.collection('rankingsCiudad').doc(`${ciudadId}_${uid}`), rankingUpdate, { merge: true });
-    });
-    if (yaRegistradaEnTransaccion) {
-      const carreraTxData = (await carreraRef.get()).data() ?? {};
-      if (carreraTxData.secondaryStatus === 'pending') {
-        const segmentosTx = {
-          ritmo30d: carreraTxData.ritmo30d ?? null,
-          segmentoRitmo: carreraTxData.segmentoRitmo ?? null,
-          segmentoGenero: carreraTxData.segmentoGenero ?? null,
-          segmentoEdad: carreraTxData.segmentoEdad ?? null,
-          segmentoCompetitivo: carreraTxData.segmentoCompetitivo ?? null,
-          segmentoEtiqueta: carreraTxData.segmentoEtiqueta ?? null,
-        };
-        await completarSecundariasStrava({
-          carreraId,
-          carreraRef,
-          territorioCarreraConMarcas: carreraTxData.territorioCarrera ?? [],
-          segmentos: segmentosTx,
-          ciudadId: carreraTxData.ciudadId ?? ciudadId,
-          ciudadNombre: carreraTxData.ciudadNombre ?? ciudadNombre,
-          paisCodigo: carreraTxData.paisCodigo ?? paisCodigo,
-          nickname: perfil.nickname ?? 'Corredor anónimo',
-        });
-        resultados.push({ id: activity.id, nombre: activity.name, estado: 'reparada', motivo: 'secondary_pending' });
-      } else {
-        resultados.push({ id: activity.id, nombre: activity.name, estado: 'ignorada', motivo: 'duplicada' });
-      }
-      continue;
-    }
-
-    await completarSecundariasStrava({
-      carreraId,
-      carreraRef,
-      territorioCarreraConMarcas,
-      segmentos,
-      ciudadId,
-      ciudadNombre,
-      paisCodigo,
-      nickname: perfil.nickname ?? 'Corredor anónimo',
+    }).catch((e) => {
+      if (e?.code === 6) return null; // ALREADY_EXISTS: otra importacion la creo antes
+      throw e;
     });
 
     importadas += 1;
-    conquistadasTotal += nuevosTerritorios.length;
-    barriosActualesBase = nuevoTotalBarriosStrava;
-    historicoBarriosBase = nuevoHistoricoBarriosStrava;
-    historicoBarriosInicializado = true;
-    ultimasCarrerasBase = ultimasCarreras;
-    rachaBase = nuevaRachaStrava;
-    nuevosLogrosStrava.forEach(l => logrosBaseSet.add(l.id));
-    resultados.push({
-      id: activity.id,
-      nombre: activity.name,
-      estado: 'importada',
-      puntos,
-      distancia,
-      territorios: territorioCarrera.length,
-      conquistas: nuevosTerritorios.length,
-      carreraResumen,
-    });
+    resultados.push({ id: activityId, nombre: activity.name, estado: 'importada', distancia });
   }
 
   await stravaRef.set({
@@ -3072,8 +2812,9 @@ exports.importarConquistasStrava = onCall({ secrets: [STRAVA_CLIENT_SECRET] }, a
     primeraConexion,
     revisadas: candidatas.length,
     importadas,
-    conquistadas: conquistadasTotal,
-    resultados: resultados.map(({ carreraResumen, ...rest }) => rest),
+    conquistadas: 0,
+    soloPrivada: true,
+    resultados,
   };
   } finally {
     if (lockImportacionAdquirido && !importacionCompletada) {
@@ -3091,33 +2832,109 @@ exports.desconectarStrava = onCall(async (request) => {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError('unauthenticated', 'Debes iniciar sesión.');
 
-  const db = getFirestore();
-  const { FieldValue } = require('firebase-admin/firestore');
-  const stravaRef = db.collection('usuarios').doc(uid).collection('privado').doc('strava');
-  const snap = await stravaRef.get();
+  const borradas = await borrarDatosStravaUsuario(getFirestore(), uid, { revocar: true });
+  return { ok: true, carrerasBorradas: borradas };
+});
 
-  if (snap.exists) {
-    const { accessToken } = snap.data() ?? {};
-    if (accessToken) {
-      const revokeRes = await fetch('https://www.strava.com/oauth/revoke', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}` },
-      }).catch(() => null);
-      if (!revokeRes?.ok) {
-        console.warn('[desconectarStrava] Strava revoke failed, status:', revokeRes?.status ?? 'network error');
-      }
+// Politica 6.2: nada de Strava se guarda mas de 7 dias.
+exports.limpiarCacheStrava = onSchedule({ schedule: 'every day 04:00', timeZone: 'Europe/Madrid' }, async () => {
+  const db = getFirestore();
+  const limiteMs = Date.now() - STRAVA_CACHE_MS;
+  const snap = await db.collection('carreras').where('source', '==', 'strava').get();
+  const ops = snap.docs
+    .filter((d) => {
+      const c = d.data();
+      const expiraMs = c.expiraEn?.toMillis?.() ?? null;
+      if (expiraMs != null) return expiraMs <= Date.now();
+      const importadaMs = c.importedAt?.toMillis?.() ?? 0;
+      return importadaMs <= limiteMs;
+    })
+    .map(d => ({ type: 'delete', ref: d.ref }));
+  if (ops.length > 0) await commitEnChunks(ops);
+  console.log('[limpiarCacheStrava] carreras de Strava borradas:', ops.length);
+});
+
+// Webhook de Strava (politica 6.3 y 7.4): si el atleta revoca el acceso desde Strava
+// o borra/oculta una actividad, lo reflejamos aqui. Strava no firma las peticiones,
+// asi que antes de borrar se comprueba contra su API que el cambio es real.
+const STRAVA_WEBHOOK_VERIFY_TOKEN = defineSecret('STRAVA_WEBHOOK_VERIFY_TOKEN');
+
+exports.stravaWebhook = onRequest({ secrets: [STRAVA_CLIENT_SECRET, STRAVA_WEBHOOK_VERIFY_TOKEN] }, async (req, res) => {
+  if (req.method === 'GET') {
+    const modo = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    if (modo === 'subscribe' && token && token === STRAVA_WEBHOOK_VERIFY_TOKEN.value().trim()) {
+      res.status(200).json({ 'hub.challenge': challenge });
+    } else {
+      res.status(403).send('Forbidden');
     }
-    await stravaRef.delete();
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.status(405).send('Method Not Allowed');
+    return;
   }
 
-  await db.collection('usuarios').doc(uid).update({
-    stravaConectado: FieldValue.delete(),
-    stravaAthleteId: FieldValue.delete(),
-    stravaConectadoEn: FieldValue.delete(),
-  });
+  const evento = req.body ?? {};
+  // object_id y owner_id pueden pasar de 2^53: se leen del cuerpo en crudo.
+  const crudo = req.rawBody?.toString('utf8') ?? '';
+  const objectId = crudo.match(/"object_id"\s*:\s*"?(\d+)/)?.[1] ?? String(evento.object_id ?? '');
+  const ownerIdTexto = crudo.match(/"owner_id"\s*:\s*"?(\d+)/)?.[1] ?? String(evento.owner_id ?? '');
 
-  return { ok: true };
+  try {
+    const db = getFirestore();
+    const usuariosSnap = await db.collection('usuarios')
+      .where('stravaAthleteId', '==', Number(ownerIdTexto))
+      .get();
+    for (const usuarioDoc of usuariosSnap.docs) {
+      const uid = usuarioDoc.id;
+      if (evento.object_type === 'athlete' && String(evento.updates?.authorized) === 'false') {
+        if (await stravaAccesoRevocado(db, uid)) {
+          await borrarDatosStravaUsuario(db, uid, { revocar: false });
+          console.log('[stravaWebhook] acceso revocado desde Strava, datos borrados', { uid });
+        }
+      } else if (evento.object_type === 'activity' && ['delete', 'update'].includes(evento.aspect_type)) {
+        const carreraRef = db.collection('carreras').doc(`${uid}_strava_${objectId}`);
+        const carreraSnap = await carreraRef.get();
+        if (!carreraSnap.exists) continue;
+        if (evento.aspect_type === 'delete' || await stravaActividadNoDisponible(db, uid, objectId)) {
+          await carreraRef.delete();
+          console.log('[stravaWebhook] actividad borrada', { uid, aspect: evento.aspect_type });
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[stravaWebhook] error procesando evento', e);
+  }
+  res.status(200).send('EVENT_RECEIVED');
 });
+
+// true si Strava ya no acepta nuestro token de ese usuario.
+async function stravaAccesoRevocado(db, uid) {
+  try {
+    const { accessToken } = await obtenerTokenStrava(uid);
+    const res = await fetch(`${STRAVA_API_BASE}/athlete`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return res.status === 401 || res.status === 403;
+  } catch (e) {
+    return true; // sin token valido: no hay acceso
+  }
+}
+
+// true si la actividad ya no existe o ya no podemos verla (privada, borrada).
+async function stravaActividadNoDisponible(db, uid, activityId) {
+  try {
+    const { accessToken } = await obtenerTokenStrava(uid);
+    const res = await fetch(`${STRAVA_API_BASE}/activities/${activityId}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return res.status === 404 || res.status === 403 || res.status === 401;
+  } catch (e) {
+    return true;
+  }
+}
 
 exports.validarCarrera = onDocumentWritten('carreras/{carreraId}', async (event) => {
   const before = event.data?.before?.data();

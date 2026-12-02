@@ -69,14 +69,18 @@ export default function HistorialScreen() {
               <View style={styles.cardHeader}>
                 <Text style={styles.fecha}>{formatFecha(carrera.fecha)}</Text>
                 <Text style={[styles.estado, strava && styles.estadoStrava]}>
-                  {strava ? 'Strava verificada' : puntuable ? 'ConqueRun' : 'No puntuable'}
+                  {strava ? 'Importada de Strava' : puntuable ? 'ConqueRun' : 'No puntuable'}
                 </Text>
               </View>
               <View style={styles.metricas}>
                 <Text style={styles.metrica}>{(carrera.distancia / 1000).toFixed(2)} km</Text>
                 <Text style={styles.metrica}>{formatRitmo(carrera.ritmoMedio)} min/km</Text>
-                <Text style={styles.metrica}>{(carrera.puntosPersonales ?? carrera.puntos ?? 0).toLocaleString()} pts</Text>
-                <Text style={styles.metrica}>🚩 {carrera.barriosConquistados ?? 0}</Text>
+                {!strava && (
+                  <>
+                    <Text style={styles.metrica}>{(carrera.puntosPersonales ?? carrera.puntos ?? 0).toLocaleString()} pts</Text>
+                    <Text style={styles.metrica}>🚩 {carrera.barriosConquistados ?? 0}</Text>
+                  </>
+                )}
               </View>
               {carrera.aportacionesGrupo.length > 0 && (
                 <View style={styles.aportacionesBox}>
@@ -90,7 +94,7 @@ export default function HistorialScreen() {
               )}
               {puedeMostrarEnlaceStrava(carrera) && (
                 <TouchableOpacity onPress={() => Linking.openURL(carrera.stravaActivityUrl)}>
-                  <Text style={styles.stravaLink}>Ver en Strava</Text>
+                  <Text style={styles.stravaLink}>View on Strava</Text>
                 </TouchableOpacity>
               )}
               <Text style={styles.verDetalle}>Ver detalle →</Text>

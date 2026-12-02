@@ -1283,21 +1283,10 @@ export default function CorrerScreen() {
       const totalConquistas = Array.isArray(data.conquistadas)
         ? data.conquistadas.length
         : data.conquistadas ?? 0;
-      const sinTerritorio = (data.resultados ?? []).filter(r => r.motivo === 'sin_territorio').length;
       const accionPositiva = importadas > 0 || totalConquistas > 0;
-      let mensaje;
-      if (importadas === 0 && sinTerritorio === 0) {
-        mensaje = 'Ya estás al día. No hay carreras nuevas desde la última importación.';
-      } else if (importadas === 0 && sinTerritorio > 0) {
-        mensaje = `${sinTerritorio} carrera${sinTerritorio !== 1 ? 's' : ''} fuera de las zonas conquistables de tu ciudad no se importó${sinTerritorio !== 1 ? 'n' : ''}.`;
-      } else if (totalConquistas === 0) {
-        mensaje = `Se importaron ${importadas} carrera${importadas !== 1 ? 's' : ''} de Strava, pero no conquistaste barrios nuevos en esta ciudad.`;
-      } else {
-        mensaje = `Se importaron ${importadas} carrera${importadas !== 1 ? 's' : ''} de Strava y conquistaste ${totalConquistas} barrio${totalConquistas !== 1 ? 's' : ''} nuevos. ¡Sigue así!`;
-      }
-      if (sinTerritorio > 0 && importadas > 0) {
-        mensaje += `\n\n${sinTerritorio} carrera${sinTerritorio !== 1 ? 's' : ''} fuera de las zonas conquistables no se importó${sinTerritorio !== 1 ? 'n' : ''}.`;
-      }
+      const mensaje = importadas === 0
+        ? 'Ya estás al día. No hay carreras nuevas de Strava en los últimos 7 días.'
+        : `Se importaron ${importadas} carrera${importadas !== 1 ? 's' : ''} de Strava a tu historial. Solo las ves tú y se borran a los 7 días. Para conquistar barrios, graba tus carreras con ConqueRun.`;
       Alert.alert('Importación Strava', mensaje, [
         {
           text: 'OK',
@@ -1332,7 +1321,7 @@ export default function CorrerScreen() {
   const handleDesconectarStrava = () => {
     Alert.alert(
       'Desconectar Strava',
-      '¿Quieres revocar el acceso de ConqueRun a tu cuenta de Strava? Las carreras ya importadas no se eliminarán.',
+      '¿Quieres revocar el acceso de ConqueRun a tu cuenta de Strava? También se borrarán de ConqueRun las carreras que importaste.',
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -1580,11 +1569,11 @@ export default function CorrerScreen() {
         <TouchableOpacity style={styles.stravaImportarCard} onPress={iniciarImportacionStrava} activeOpacity={0.8} disabled={importandoStrava}>
           <View style={styles.stravaImportarCabecera}>
             <FontAwesome6 name="strava" size={16} color={colors.strava} />
-            <Text style={styles.stravaImportarTitulo}>Importar conquistas de Strava</Text>
+            <Text style={styles.stravaImportarTitulo}>Importar carreras de Strava</Text>
             {importandoStrava && <ActivityIndicator size="small" color={colors.strava} style={{ marginLeft: 6 }} />}
           </View>
           <Text style={styles.stravaImportarTexto}>
-            {stravaConectado ? 'Importar carreras de los últimos 90 días' : 'Conecta tu cuenta para importar tus carreras'}
+            {stravaConectado ? 'Tus carreras de los últimos 7 días, solo en tu historial' : 'Conecta tu cuenta para ver tus carreras en el historial'}
           </Text>
           <Image
             source={require('../assets/strava/api_logo_pwrdBy_strava_horiz_white.png')}
@@ -1614,7 +1603,9 @@ export default function CorrerScreen() {
                         <Text style={styles.stravaBadgeTexto}>Strava</Text>
                       </View>
                     )}
-                    <Text style={styles.carreraPuntos}>{(carrera.puntosPersonales ?? carrera.puntos ?? 0).toLocaleString()} pts</Text>
+                    {carrera.source !== 'strava' && (
+                      <Text style={styles.carreraPuntos}>{(carrera.puntosPersonales ?? carrera.puntos ?? 0).toLocaleString()} pts</Text>
+                    )}
                   </View>
                 </View>
                 <View style={styles.carreraFila}>
@@ -1715,10 +1706,10 @@ function StravaImportModal({ visible, importando, onAbrirStrava, onCancelar }) {
           ) : (
             <>
               <Text style={styles.stravaModalTexto}>
-                Conecta tu cuenta de Strava para importar automáticamente tus carreras con GPS y conquistar barrios.
+                Conecta tu cuenta de Strava para ver en tu historial las carreras de los últimos 7 días. Son solo para ti: no suman puntos ni conquistan barrios, y se borran de ConqueRun a los 7 días.
               </Text>
               <Text style={styles.stravaModalConsejo}>
-                💡 ¿Usas Garmin, Suunto o Polar? Sincroniza con Strava y tus carreras se importarán automáticamente.
+                💡 Para conquistar barrios, graba la carrera con ConqueRun.
               </Text>
               {/* Botón oficial de Strava: sus normas de marca no permiten uno propio */}
               <TouchableOpacity

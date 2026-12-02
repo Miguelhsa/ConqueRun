@@ -38,7 +38,7 @@ const computarRegion = (ruta) => {
 };
 
 const etiquetaEstado = (carrera) => {
-  if (esCarreraStravaVerificada(carrera)) return { texto: 'Verificada por Strava', color: colors.strava };
+  if (esCarreraStravaVerificada(carrera)) return { texto: 'Importada de Strava', color: colors.strava };
   const estado = carrera.verificationStatus;
   if (estado === ESTADOS_VERIFICACION.SUSPICIOUS) return { texto: 'Sospechosa', color: colors.conquest };
   if (estado === ESTADOS_VERIFICACION.REJECTED) return { texto: 'Rechazada', color: colors.conquest };
@@ -101,9 +101,19 @@ export default function DetalleCarreraScreen({ carrera, onClose }) {
             <Metrica label="Distancia" valor={`${(carrera.distancia / 1000).toFixed(2)} km`} />
             <Metrica label="Tiempo" valor={formatTiempo(carrera.duracion)} />
             <Metrica label="Ritmo medio" valor={`${formatRitmo(carrera.ritmoMedio)} /km`} />
-            <Metrica label="Puntos" valor={puntos.toLocaleString()} destacado />
-            <Metrica label="Conquistas" valor={totalConquistas.toLocaleString()} destacado={totalConquistas > 0} />
+            {!esCarreraStravaVerificada(carrera) && (
+              <>
+                <Metrica label="Puntos" valor={puntos.toLocaleString()} destacado />
+                <Metrica label="Conquistas" valor={totalConquistas.toLocaleString()} destacado={totalConquistas > 0} />
+              </>
+            )}
           </View>
+
+          {esCarreraStravaVerificada(carrera) && (
+            <Text style={styles.stravaNota}>
+              Las carreras de Strava solo las ves tú, no suman puntos ni conquistan barrios y se borran de ConqueRun a los 7 días de importarlas. En Strava siguen intactas.
+            </Text>
+          )}
 
           {puedeMostrarEnlaceStrava(carrera) && (
             <TouchableOpacity
@@ -272,6 +282,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(252,82,0,0.30)',
   },
+  stravaNota: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 12 },
   stravaLinkTexto: {
     color: colors.strava,
     fontSize: 13,

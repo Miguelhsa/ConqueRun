@@ -194,9 +194,6 @@ export default function RankingScreen() {
           </Text>
           <View style={styles.barriosRow}>
             <Text style={styles.barriosBadge}>🚩 {item.barrios} barrio{item.barrios !== 1 ? 's' : ''}</Text>
-            {item.stravaVerificadas > 0 && (
-              <Text style={styles.stravaBadge}>Strava {item.stravaVerificadas}</Text>
-            )}
             {item.topLogros?.length > 0 && (
               <Text style={styles.logrosEmojis}>
                 {item.topLogros.map(id => LOGROS.find(l => l.id === id)?.emoji).join(' ')}
