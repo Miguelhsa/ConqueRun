@@ -2857,14 +2857,21 @@ exports.limpiarCacheStrava = onSchedule({ schedule: 'every day 04:00', timeZone:
 // Webhook de Strava (politica 6.3 y 7.4): si el atleta revoca el acceso desde Strava
 // o borra/oculta una actividad, lo reflejamos aqui. Strava no firma las peticiones,
 // asi que antes de borrar se comprueba contra su API que el cambio es real.
-const STRAVA_WEBHOOK_VERIFY_TOKEN = defineSecret('STRAVA_WEBHOOK_VERIFY_TOKEN');
+// Token de verificacion del webhook: derivado del secreto de la app, asi no hace
+// falta otro secreto. Se calcula igual al dar de alta la suscripcion.
+function stravaWebhookVerifyToken() {
+  return crypto.createHmac('sha256', STRAVA_CLIENT_SECRET.value().trim())
+    .update('conquerun-strava-webhook')
+    .digest('hex')
+    .slice(0, 32);
+}
 
-exports.stravaWebhook = onRequest({ secrets: [STRAVA_CLIENT_SECRET, STRAVA_WEBHOOK_VERIFY_TOKEN] }, async (req, res) => {
+exports.stravaWebhook = onRequest({ secrets: [STRAVA_CLIENT_SECRET] }, async (req, res) => {
   if (req.method === 'GET') {
     const modo = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
-    if (modo === 'subscribe' && token && token === STRAVA_WEBHOOK_VERIFY_TOKEN.value().trim()) {
+    if (modo === 'subscribe' && token && token === stravaWebhookVerifyToken()) {
       res.status(200).json({ 'hub.challenge': challenge });
     } else {
       res.status(403).send('Forbidden');
