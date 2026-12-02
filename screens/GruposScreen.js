@@ -99,11 +99,7 @@ export default function GruposScreen() {
   };
 
   const seleccionarFotoGrupo = async () => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permiso denegado', 'Necesitamos acceso a tu galería');
-      return;
-    }
+    // Selector de fotos del sistema: no necesita permiso de galería (política de Google Play)
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
